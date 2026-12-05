@@ -114,7 +114,15 @@ export const meshPhaseOffset = (driven: GearSpec) => Math.PI - Math.PI / driven.
  * slipping: r1·Δθ1 = −r2·Δθ2  ⇒  θ2 = phase − θ1·z1/z2.
  */
 export const drivenAngle = (driverAngle: number, driver: GearSpec, driven: GearSpec) =>
-  meshPhaseOffset(driven) - driverAngle * (driver.teeth / driven.teeth);
+  meshAngle(driverAngle, driver, driven, 0);
+
+/**
+ * General mesh angle: gear B sits in direction ψ from gear A (in A's 2D
+ * frame). Rotating the whole ψ = 0 configuration by ψ gives
+ * θB = ψ + π − π/z_B − (θA − ψ)·z_A/z_B.
+ */
+export const meshAngle = (thetaA: number, a: GearSpec, b: GearSpec, psi = 0) =>
+  psi + meshPhaseOffset(b) - (thetaA - psi) * (a.teeth / b.teeth);
 
 export function gcd(a: number, b: number): number {
   a = Math.abs(Math.round(a));

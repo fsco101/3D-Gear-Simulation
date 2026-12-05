@@ -1,262 +1,204 @@
 import GUI from 'lil-gui';
-import {
-  CAR_FACE_WIDTH_MODULES,
-  CAR_GEARBOX_MODULE_MM,
-  CAR_HELIX_ANGLE,
-  GEARBOX_TEETH_MAX,
-  GEARBOX_TEETH_MIN,
-  SIX_SPEED_MANUAL,
-} from './gears/carGearbox';
-import { type GearSpec, minPartnerTeeth, overlapRatio, profileShiftOf, tipRadius } from './gears/gearMath';
-import { GearPair } from './gears/gearPair';
+import * as THREE from 'three';
 import { SmoothValue } from './gears/motion';
-import { GearView } from './render/gearView';
+import { type Gear, FINAL_DRIVE_RATIO, IDLE_RPM, REDLINE_RPM, gearLabel } from './gears/transaxle';
+import { PHASE_TEXT, TransaxleSim } from './gears/transaxleSim';
 import { Stage } from './render/stage';
-
-/** Tooth size shared by both gears (scene units). Same module ⇒ they mesh. */
-const MODULE = 0.1;
-/** Scene units → millimetres, so the readout uses a real gearbox module (2.5 mm). */
-const MM_PER_UNIT = CAR_GEARBOX_MODULE_MM / MODULE;
-const FACE_WIDTH = CAR_FACE_WIDTH_MODULES * MODULE;
-/**
- * Gearbox-like range. Gears under 17 teeth get automatic profile shift, which
- * requires driver + driven ≥ 34 teeth (enforced below; verified in tests).
- */
-const TEETH_MIN = GEARBOX_TEETH_MIN;
-const TEETH_MAX = GEARBOX_TEETH_MAX;
-const RPM_MAX = 7000;
-const CUSTOM = 'Custom';
-const DRIVER_PAINT = 0xffc23d;
-const DRIVEN_PAINT = 0x35d6a0;
+import { TransaxleView } from './render/transaxleView';
+import { InfoPanel } from './ui/infoPanel';
+import { overall } from './ui/partsInfo';
+import { Shifter } from './ui/shifter';
 
 /**
- * Real engine speeds turn gears far faster than a 60 Hz screen can show
- * (they would strobe), so the animation plays in slow motion; the readout
- * always shows the real speeds.
+ * Real engine speeds would strobe on a 60 Hz screen, so rotation plays in
+ * slow motion; shifting and all readouts run in real time and real rpm.
  */
-const SLOW_MOTION: Record<string, number> = {
-  '1/20': 1 / 20,
-  '1/50': 1 / 50,
-  '1/100': 1 / 100,
-  '1/200': 1 / 200,
-  '1/500': 1 / 500,
+const SLOW_MOTION: Record<string, number> = { '1/20': 1 / 20, '1/50': 1 / 50, '1/100': 1 / 100, '1/200': 1 / 200, '1/500': 1 / 500 };
+const slowLabel = (v: number) => Object.keys(SLOW_MOTION).find((k) => SLOW_MOTION[k] === v) ?? '';
+
+// ---------- state ----------
+const url = new URLSearchParams(location.search);
+const parseGear = (s: string | null): Gear | null => {
+  if (!s) return null;
+  const u = s.toUpperCase();
+  if (u === 'R' || u === 'N') return u;
+  const n = Number(s);
+  return n >= 1 && n <= 6 ? (n as Gear) : null;
 };
-const slowMotionLabel = (v: number) => Object.keys(SLOW_MOTION).find((k) => SLOW_MOTION[k] === v) ?? '';
-
 const params = {
-  engineRpm: 2000,
+  engineRpm: Math.min(REDLINE_RPM, Math.max(IDLE_RPM, Number(url.get('rpm')) || 2000)),
   slowMotion: SLOW_MOTION['1/100'],
-  gear: SIX_SPEED_MANUAL[0].name,
-  driverTeeth: SIX_SPEED_MANUAL[0].input,
-  drivenTeeth: SIX_SPEED_MANUAL[0].output,
-  helical: true,
+  cornering: 0,
+  housing: true,
+  labels: true,
   paused: false,
 };
-
-// Optional URL overrides, e.g. ?gear=3&rpm=4000 or ?driver=13&driven=47
-const url = new URLSearchParams(location.search);
-const clampInt = (v: string | null, lo: number, hi: number, dflt: number) => {
-  const n = Math.round(Number(v));
-  return v !== null && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
-};
-const urlGear = SIX_SPEED_MANUAL[clampInt(url.get('gear'), 1, SIX_SPEED_MANUAL.length, 1) - 1];
-params.driverTeeth = clampInt(url.get('driver'), TEETH_MIN, TEETH_MAX, urlGear.input);
-params.drivenTeeth = clampInt(url.get('driven'), TEETH_MIN, TEETH_MAX, urlGear.output);
-params.drivenTeeth = Math.max(params.drivenTeeth, minPartnerTeeth(params.driverTeeth));
-params.driverTeeth = Math.max(params.driverTeeth, minPartnerTeeth(params.drivenTeeth));
-params.engineRpm = clampInt(url.get('rpm'), 0, RPM_MAX, params.engineRpm);
-if (url.get('spur') !== null) params.helical = false;
-
-/** Name of the preset matching the current tooth counts, or "Custom". */
-const matchingGear = () =>
-  SIX_SPEED_MANUAL.find((g) => g.input === params.driverTeeth && g.output === params.drivenTeeth)?.name ?? CUSTOM;
-params.gear = matchingGear();
-
-const spec = (teeth: number): GearSpec => ({ teeth, module: MODULE });
-const pair = new GearPair(spec(params.driverTeeth), spec(params.drivenTeeth), params.engineRpm);
-/** Effective playback speed: slow-motion factor × (paused ? 0 : 1), eased. */
+const sim = new TransaxleSim(parseGear(url.get('gear')) ?? 1, params.engineRpm);
 const playback = new SmoothValue(params.slowMotion, 0.4);
 
+// ---------- scene ----------
 const stage = new Stage(document.getElementById('app')!);
-let driverView: GearView | null = null;
-let drivenView: GearView | null = null;
+const view = new TransaxleView();
+stage.scene.add(view.root);
+stage.frame(view.bounds);
+view.update(sim);
 
-/** (Re)create both gears on their shafts at the correct centre distance. */
-function rebuild() {
-  pair.setTeeth(params.driverTeeth, params.drivenTeeth);
-  driverView?.dispose();
-  drivenView?.dispose();
+// ---------- UI ----------
+const hud = document.getElementById('hud')!;
+const info = new InfoPanel(document.body);
+const shifter = new Shifter(document.getElementById('shifter-slot')!, sim.selected);
+shifter.onShift = (g) => sim.shift(g);
 
-  const hubHalf = (FACE_WIDTH * 1.15) / 2;
-  const plateZ = -hubHalf - 0.5; // front face of the housing wall
-  const common = {
-    faceWidth: FACE_WIDTH,
-    helixAngle: params.helical ? CAR_HELIX_ANGLE : 0,
-    shaftBackZ: plateZ - 0.15,
-  };
-  // Opposite helix hands, as required for parallel-shaft helical gears.
-  driverView = new GearView(pair.driver, { ...common, hand: 1, markerColor: DRIVER_PAINT });
-  drivenView = new GearView(pair.driven, { ...common, hand: -1, markerColor: DRIVEN_PAINT });
-
-  // Shafts sit symmetric about x = 0. All presets share one centre distance,
-  // so shifting gears swaps the gears while the shafts stay put.
-  const { driverX, drivenX } = pair.shaftPositions();
-  driverView.group.position.x = driverX;
-  drivenView.group.position.x = drivenX;
-  stage.scene.add(driverView.group, drivenView.group);
-  applyAngles();
-
-  const ra1 = tipRadius(pair.driver);
-  const ra2 = tipRadius(pair.driven);
-  stage.layout(Math.max(ra1 - driverX, drivenX + ra2), Math.max(ra1, ra2), plateZ, 0.3);
-  stage.setShafts(
-    [
-      { x: driverX, radius: driverView.dims.shaftRadius },
-      { x: drivenX, radius: drivenView.dims.shaftRadius },
-    ],
-    plateZ,
-  );
-  updateReadout(true);
+function selectPart(id: string | null) {
+  view.setSelected(id);
+  if (id) info.show(id, sim);
+  else info.hide();
 }
+info.onClose = () => view.setSelected(null);
+view.onLabelClick = (id) => selectPart(id);
 
-function applyAngles() {
-  driverView?.setAngle(pair.driverAngle);
-  drivenView?.setAngle(pair.drivenAngle);
-}
-
-// ---------- readout ----------
-const readout = document.getElementById('readout')!;
-const fmt = (n: number, d = 2) => n.toFixed(d);
-const rpmText = (n: number) => Math.round(Math.abs(n)).toLocaleString('en-US');
-const dir = (rpm: number) => (Math.abs(rpm) < 0.5 ? 'stopped' : rpm > 0 ? '⟲ CCW' : '⟳ CW');
-let lastHtml = '';
-let lastReadoutTime = 0;
-
-function updateReadout(force = false) {
-  const now = performance.now();
-  if (!force && now - lastReadoutTime < 100) return; // ~10 Hz is plenty for text
-  lastReadoutTime = now;
-
-  const s = pair.stats();
-  const kind =
-    Math.abs(s.ratio - 1) < 1e-9
-      ? 'direct (1 : 1)'
-      : s.ratio > 1
-        ? 'reduction — like a low gear: less speed, more torque'
-        : 'overdrive — like a top gear: more speed, less torque';
-  const x1 = profileShiftOf(pair.driver), x2 = profileShiftOf(pair.driven);
-  const sgn = (x: number) => (x > 0 ? '+' : '−') + fmt(Math.abs(x));
-  const shift = x1 === 0 && x2 === 0 ? '' : ` · profile shift ${sgn(x1)} / ${sgn(x2)}`;
-  const helix = params.helical
-    ? `helical ${Math.round((CAR_HELIX_ANGLE * 180) / Math.PI)}° (opposite hands)`
-    : 'straight-cut (spur)';
-  const eBeta = params.helical ? overlapRatio(FACE_WIDTH, CAR_HELIX_ANGLE, MODULE) : 0;
-  const contact = params.helical
-    ? `contact ratio ${fmt(s.contactRatio)} + ${fmt(eBeta)} = ${fmt(s.contactRatio + eBeta)}`
-    : `contact ratio ${fmt(s.contactRatio)}`;
-
-  const html = `
-    <h1>${params.gear === CUSTOM ? 'Custom gear pair' : `${params.gear} gear`} <small>· typical 6-speed manual</small></h1>
-    <dl>
-      <dt><span class="sw driver"></span>Input</dt>
-      <dd>${pair.driver.teeth} teeth · <b>${rpmText(s.inputRpm)}</b> rpm ${dir(s.inputRpm)}</dd>
-      <dt><span class="sw driven"></span>Output</dt>
-      <dd>${pair.driven.teeth} teeth · <b>${rpmText(s.outputRpm)}</b> rpm ${dir(s.outputRpm)}</dd>
-      <dt>Gear ratio</dt>
-      <dd><b>${fmt(s.ratio)} : 1</b> <small>(${pair.driven.teeth} ÷ ${pair.driver.teeth})</small></dd>
-      <dt>Output RPM</dt>
-      <dd><b>${rpmText(s.outputRpm)}</b> <small>= ${rpmText(s.inputRpm)} × ${pair.driver.teeth}/${pair.driven.teeth}</small></dd>
-      <dt>Output torque</dt>
-      <dd><b>${fmt(s.torqueMultiplier)} ×</b> input <small>(ideal, no friction)</small></dd>
-    </dl>
-    <p class="kind">${kind}</p>
-    <p class="anim">${params.paused ? '⏸ paused' : `▶ shown at ${slowMotionLabel(params.slowMotion)} speed`}</p>
-    <p class="meta">${helix} · module ${CAR_GEARBOX_MODULE_MM} mm · centre distance ${fmt(
-      s.centerDistance * MM_PER_UNIT,
-      1,
-    )} mm · ${contact}${shift}</p>`;
-  if (html !== lastHtml) {
-    readout.innerHTML = html;
-    lastHtml = html;
-  }
-}
-
-// ---------- controls ----------
 const gui = new GUI({ title: 'Controls' });
 gui
-  .add(params, 'engineRpm', 0, RPM_MAX, 50)
-  .name('Engine RPM')
-  .onChange((v: number) => (pair.targetRpm = v)); // eases like a flywheel
+  .add(params, 'engineRpm', IDLE_RPM, REDLINE_RPM, 50)
+  .name('Throttle (rpm)')
+  .onChange((v: number) => (sim.targetRpm = v));
 gui
   .add(params, 'slowMotion', SLOW_MOTION)
   .name('Slow motion')
-  .onChange(() => {
-    if (!params.paused) playback.target = params.slowMotion;
-    updateReadout(true);
-  });
-const gearCtrl = gui
-  .add(params, 'gear', [...SIX_SPEED_MANUAL.map((g) => g.name), CUSTOM])
-  .name('Car gear')
-  .onChange((name: string) => {
-    const g = SIX_SPEED_MANUAL.find((x) => x.name === name);
-    if (!g) return; // "Custom": keep current tooth counts
-    params.driverTeeth = g.input;
-    params.drivenTeeth = g.output;
-    driverCtrl.updateDisplay();
-    drivenCtrl.updateDisplay();
-    rebuild();
-  });
-
-/** Tooth slider changed: keep the pair valid (z1 + z2 ≥ 34 for shifted pinions). */
-function onTeethChange(changed: 'driverTeeth' | 'drivenTeeth') {
-  const other = changed === 'driverTeeth' ? 'drivenTeeth' : 'driverTeeth';
-  const min = minPartnerTeeth(params[changed]);
-  if (params[other] < min) {
-    params[other] = min;
-    (other === 'driverTeeth' ? driverCtrl : drivenCtrl).updateDisplay();
-  }
-  params.gear = matchingGear();
-  gearCtrl.updateDisplay();
-  rebuild();
-}
-const driverCtrl = gui
-  .add(params, 'driverTeeth', TEETH_MIN, TEETH_MAX, 1)
-  .name('Input teeth')
-  .onChange(() => onTeethChange('driverTeeth'));
-const drivenCtrl = gui
-  .add(params, 'drivenTeeth', TEETH_MIN, TEETH_MAX, 1)
-  .name('Output teeth')
-  .onChange(() => onTeethChange('drivenTeeth'));
-gui.add(params, 'helical').name('Helical teeth').onChange(rebuild);
+  .onChange(() => !params.paused && (playback.target = params.slowMotion));
+gui
+  .add(params, 'cornering', -1, 1, 0.05)
+  .name('Cornering')
+  .onChange((v: number) => (sim.cornering = v));
+gui.add(params, 'housing').name('Housing').onChange((v: boolean) => view.setHousingVisible(v));
+gui.add(params, 'labels').name('Labels').onChange((v: boolean) => view.setLabelsVisible(v));
 const actions = { togglePause, resetView: () => stage.resetView() };
 const pauseBtn = gui.add(actions, 'togglePause').name('⏸ Pause');
 gui.add(actions, 'resetView').name('Reset view');
+if (window.innerWidth < 700) gui.close();
 
-/** Pause/play ease the motion out and in instead of stopping dead. */
 function togglePause() {
   params.paused = !params.paused;
   playback.target = params.paused ? 0 : params.slowMotion;
   pauseBtn.name(params.paused ? '▶ Play' : '⏸ Pause');
-  updateReadout(true);
 }
+
 window.addEventListener('keydown', (e) => {
-  if (e.code === 'Space' && !(e.target instanceof HTMLInputElement)) {
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+  const k = e.key.toUpperCase();
+  if (k >= '1' && k <= '6') shifter.select(Number(k) as Gear);
+  else if (k === 'R') shifter.select('R');
+  else if (k === 'N' || k === '0') shifter.select('N');
+  else if (e.code === 'Space') {
     e.preventDefault();
     togglePause();
-  }
+  } else if (k === 'ESCAPE') selectPart(null);
+  else return;
 });
-if (window.innerWidth < 640) gui.close();
+
+// ---------- picking: hover tint + click for info ----------
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+const canvas = stage.renderer.domElement;
+let down: { x: number; y: number } | null = null;
+let hoverQueued: PointerEvent | null = null;
+
+function visible(o: THREE.Object3D | null): boolean {
+  for (; o; o = o.parent) if (!o.visible) return false;
+  return true;
+}
+
+function pick(e: MouseEvent): string | null {
+  const r = canvas.getBoundingClientRect();
+  pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(pointer, stage.camera);
+  const hits = raycaster.intersectObjects(view.pickables, false).filter((h) => {
+    if (!visible(h.object)) return false;
+    // Ignore the cut-away parts of the housing.
+    const planes = ((h.object as THREE.Mesh).material as THREE.Material).clippingPlanes;
+    return !planes || planes.every((p) => p.distanceToPoint(h.point) >= 0);
+  });
+  if (!hits.length) return null;
+  // Prefer what is inside a see-through part (the differential case).
+  const first = hits[0];
+  if (first.object.userData.seeThrough) {
+    const inside = hits.find((h) => !h.object.userData.seeThrough && h.distance - first.distance < 2);
+    if (inside) return view.partOf(inside.object) ?? null;
+  }
+  return view.partOf(first.object) ?? null;
+}
+
+canvas.addEventListener('pointerdown', (e) => (down = { x: e.clientX, y: e.clientY }));
+canvas.addEventListener('pointerup', (e) => {
+  if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 5) selectPart(pick(e));
+  down = null;
+});
+canvas.addEventListener('dblclick', (e) => {
+  const id = pick(e);
+  if (id) stage.focus(view.centreOf(id), 9);
+});
+canvas.addEventListener('pointermove', (e) => (hoverQueued = e));
+canvas.addEventListener('pointerleave', () => {
+  hoverQueued = null;
+  view.setHover(null);
+  canvas.style.cursor = '';
+});
+
+// ---------- readout ----------
+const fmt = (n: number, d = 0) => Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d });
+let lastHud = '';
+function updateHud() {
+  const o = overall(sim);
+  const rpmFrac = Math.min(1, sim.engineRpm / 7500);
+  const phase = sim.shifting ? (sim.phase === 'brake' ? sim.brakeReason : PHASE_TEXT[sim.phase]) : '';
+  const html = `
+    <div class="gear-big">${sim.engaged === 'N' ? 'N' : sim.engaged}</div>
+    <div class="hud-main">
+      <div class="gear-name">${gearLabel(sim.engaged)}${sim.shifting && sim.selected !== sim.engaged ? ` → ${gearLabel(sim.selected)}` : ''}</div>
+      <div class="tach"><div style="width:${(rpmFrac * 100).toFixed(1)}%"></div><span class="red" style="left:${((REDLINE_RPM / 7500) * 100).toFixed(1)}%"></span></div>
+      <dl>
+        <dt>Engine</dt><dd><b>${fmt(sim.engineRpm)}</b> rpm</dd>
+        <dt>Road speed</dt><dd><b>${fmt(sim.speedKmh)}</b> km/h${sim.speedKmh < -0.5 ? ' (reversing)' : ''}</dd>
+        <dt>Input shaft</dt><dd>${fmt(sim.inputRpm)} rpm</dd>
+        <dt>Output shaft</dt><dd>${fmt(sim.outputRpm)} rpm</dd>
+        <dt>Wheels</dt><dd>${fmt((sim.wheelRpm.left + sim.wheelRpm.right) / 2)} rpm</dd>
+        <dt>Gear ratio</dt><dd>${o.ratio ? `${o.ratio.toFixed(2)} : 1` : '—'}</dd>
+        <dt>× Final drive</dt><dd>${FINAL_DRIVE_RATIO.toFixed(2)} : 1</dd>
+        <dt>Overall</dt><dd><b>${o.overallRatio ? `${o.overallRatio.toFixed(2)} : 1` : '—'}</b></dd>
+        <dt>Wheel torque</dt><dd>${o.overallRatio ? `${o.overallRatio.toFixed(1)} × engine <small>(ideal)</small>` : 'none (neutral)'}</dd>
+      </dl>
+      <p class="phase">${phase || (params.paused ? '⏸ Paused' : `▶ Rotation shown at ${slowLabel(params.slowMotion)} speed`)}</p>
+    </div>`;
+  if (html !== lastHud) {
+    hud.innerHTML = html;
+    lastHud = html;
+  }
+}
 
 // ---------- loop ----------
 let last = performance.now();
+let uiTimer = 0;
 stage.renderer.setAnimationLoop((now: number) => {
-  // Frame delta time, clamped so a backgrounded tab doesn't cause a jump.
   const dt = Math.min(Math.max((now - last) / 1000, 0), 0.1);
   last = now;
-  pair.update(dt, playback.update(dt));
-  applyAngles();
+  sim.update(dt, playback.update(dt));
+  view.update(sim);
+  shifter.tick(dt, sim.engaged, sim.selected, sim.clutch);
+  if (hoverQueued) {
+    const id = pick(hoverQueued);
+    hoverQueued = null;
+    view.setHover(id);
+    canvas.style.cursor = id ? 'pointer' : '';
+  }
+  uiTimer += dt;
+  if (uiTimer > 0.1) {
+    uiTimer = 0;
+    updateHud();
+    info.refresh(sim);
+  }
   stage.render(dt);
-  updateReadout();
 });
-
-rebuild();
+updateHud();
+// Optional: open a part's info from the URL, e.g. ?part=sync-1-2
+const urlPart = url.get('part');
+if (urlPart) selectPart(urlPart);

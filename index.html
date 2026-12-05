@@ -3,12 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Spur Gear Simulator</title>
+    <title>Manual Transaxle Simulator</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
     <div id="app"></div>
-    <aside id="readout" aria-live="polite"></aside>
+    <section id="hud" aria-live="polite"></section>
+    <section id="shifter-slot">
+      <p class="hint">Drag the lever · keys <kbd>1</kbd>–<kbd>6</kbd> <kbd>R</kbd> <kbd>N</kbd> · click any part to learn what it does</p>
+    </section>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

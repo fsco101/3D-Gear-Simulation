@@ -91,6 +91,8 @@ function buildRim(
   w: number,
   twist: number,
   chamfer: number,
+  /** Bevel-gear taper: the profile shrinks by this fraction from −z to +z. */
+  taper = 0,
 ): THREE.BufferGeometry {
   const pos: number[] = [];
   const idx: number[] = [];
@@ -99,7 +101,8 @@ function buildRim(
   const c = Math.min(chamfer, w * 0.2);
   const push = (p: Vec2, z: number) => {
     const a = twist * z;
-    const ca = Math.cos(a), sa = Math.sin(a);
+    const k = 1 - (taper * (z + zf)) / w;
+    const ca = Math.cos(a) * k, sa = Math.sin(a) * k;
     pos.push(p.x * ca - p.y * sa, p.x * sa + p.y * ca, z);
   };
 
@@ -153,7 +156,7 @@ function buildRim(
     for (const z of [-zf, zf])
       for (let i = 0; i <= SEG; i++) {
         const t = (i / SEG) * Math.PI * 2;
-        pos.push(innerR * Math.cos(t), innerR * Math.sin(t), z);
+        push({ x: innerR * Math.cos(t), y: innerR * Math.sin(t) }, z);
       }
     const L = SEG + 1;
     for (let j = 0; j < SEG; j++) {
@@ -223,4 +226,13 @@ export function buildGearGeometry(g: GearSpec, opts: GearGeometryOptions) {
   );
   const body = dims.hasWeb ? buildHubAndWeb(dims) : null;
   return { rim, body, dims };
+}
+
+/**
+ * Simplified straight bevel gear (differential spider/side gears): the
+ * involute profile tapered toward the cone apex at local +z.
+ */
+export function buildBevelGeometry(g: GearSpec, width: number, taper: number, boreRadius: number) {
+  const outline = gearOutline(g, { flankSegments: 8, arcSegments: 3 });
+  return buildRim(outline, outline, boreRadius, width, 0, 0, taper);
 }

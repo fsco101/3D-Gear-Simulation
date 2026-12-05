@@ -30,10 +30,11 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #15181d; }
 #readout b { color: #fff; }
 #readout small { color: #8b94a1; }
 #readout .kind { margin: 10px 0 4px; color: #ffd27a; font-size: 13px; }
+#readout .anim { margin: 0 0 4px; color: #9aa4b2; font-size: 12px; }
 #readout .meta { margin: 0; color: #7d8694; font-size: 12px; }
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
-.sw.driver { background: #3d7bd9; }
-.sw.driven { background: #d9673d; }
+.sw.driver { background: #ffc23d; }
+.sw.driven { background: #35d6a0; }
 
 /* Phones: move the readout to the bottom, keep the GUI at the top. */
 @media (max-width: 640px) {

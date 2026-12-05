@@ -157,3 +157,21 @@ export function hasInterference(a: GearSpec, b: GearSpec): boolean {
   const reach = (g: GearSpec) => Math.sqrt(tipRadius(g) ** 2 - baseRadius(g) ** 2);
   return reach(a) > limit + 1e-12 || reach(b) > limit + 1e-12;
 }
+
+/**
+ * Helical gears: the transverse profile modelled above is twisted along the
+ * face width — the slice at axial position z is rotated by z·tan β / r.
+ * Meshing helical gears on parallel shafts need opposite hands (+1 / −1).
+ * Then every slice is itself a correctly meshing spur pair, because
+ * z·tan β / r₂ = (z·tan β / r₁)·(z₁ / z₂) is exactly the driven rotation
+ * that the driver's slice rotation demands.
+ */
+export const helixTwistPerLength = (g: GearSpec, helixAngle: number, hand: 1 | -1) =>
+  (hand * Math.tan(helixAngle)) / pitchRadius(g);
+
+/**
+ * Overlap (face) contact ratio of helical gears: ε_β = b·tan β / (π·m).
+ * Added to the transverse contact ratio — why helical gears run quieter.
+ */
+export const overlapRatio = (faceWidth: number, helixAngle: number, module: number) =>
+  (faceWidth * Math.tan(helixAngle)) / (Math.PI * module);

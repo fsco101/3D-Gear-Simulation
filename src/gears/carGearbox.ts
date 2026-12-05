@@ -19,6 +19,12 @@ export interface GearboxGear {
 /** Real gearbox gears are about 2–3 mm module; used for the mm readouts. */
 export const CAR_GEARBOX_MODULE_MM = 2.5;
 
+/** Passenger-car gearbox gears are helical, typically 20–35° helix angle. */
+export const CAR_HELIX_ANGLE = (25 * Math.PI) / 180;
+
+/** Face width in modules (≈ 17.5 mm at 2.5 mm module). */
+export const CAR_FACE_WIDTH_MODULES = 7;
+
 export const SIX_SPEED_MANUAL: readonly GearboxGear[] = [
   { name: '1st', input: 13, output: 47 }, // 3.62
   { name: '2nd', input: 19, output: 41 }, // 2.16

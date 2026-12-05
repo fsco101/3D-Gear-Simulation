@@ -105,3 +105,20 @@ export function isInsideGear(g: GearSpec, p: Vec2, backlash = DEFAULT_BACKLASH, 
   const d = phi - Math.round(phi / pitch) * pitch;
   return Math.abs(d) < toothHalfAngle(g, R, backlash) - eps / R;
 }
+
+/**
+ * Tooth-end chamfer: pull each outline point radially inward — by `amount`
+ * at the tip, by nothing at the root. Points keep their angle and a tooth is
+ * never narrower lower down, so the chamfered outline lies inside the
+ * original tooth: chamfering only removes material and cannot cause overlap.
+ */
+export function chamferOutline(g: GearSpec, pts: Vec2[], amount: number): Vec2[] {
+  const rf = rootRadius(g);
+  const ra = tipRadius(g);
+  return pts.map((p) => {
+    const R = Math.hypot(p.x, p.y);
+    const t = Math.min(1, Math.max(0, (R - rf) / (ra - rf)));
+    const s = (R - amount * t) / R;
+    return { x: p.x * s, y: p.y * s };
+  });
+}

@@ -1,76 +1,103 @@
 /**
- * Three.js view of one gear: extrudes the 2D involute outline from the math
- * layer and adds a shaft, hub and a rotation marker. Knows nothing about
- * speeds or ratios — call setAngle() each frame.
+ * Three.js view of one gear: helical rim + hub/web from gearGeometry, a
+ * shaft with a circlip, and paint marks that make rotation visible.
+ * Knows nothing about speeds or ratios — call setAngle() each frame.
  */
 import * as THREE from 'three';
 import { type GearSpec, rootRadius } from '../gears/gearMath';
-import { gearOutline } from '../gears/involute';
+import { buildGearGeometry, type GearDims } from './gearGeometry';
 
 export interface GearViewOptions {
-  color: THREE.ColorRepresentation;
+  /** Paint-mark colour (also identifies the gear in the readout). */
   markerColor: THREE.ColorRepresentation;
   faceWidth: number;
-  shaftRadius: number;
-  shaftLength: number;
+  helixAngle: number;
+  hand: 1 | -1;
+  /** z where the shaft disappears into the housing. */
+  shaftBackZ: number;
 }
 
 export class GearView {
   /** Positioned at the shaft centre; does not rotate. */
   readonly group = new THREE.Group();
+  readonly dims: GearDims;
   /** Rotates about Z with the gear. */
   private readonly rotor = new THREE.Group();
   private readonly disposables: { dispose(): void }[] = [];
 
   constructor(spec: GearSpec, opts: GearViewOptions) {
     this.group.add(this.rotor);
-    const { faceWidth: w, shaftRadius } = opts;
-    const rf = rootRadius(spec);
+    const m = spec.module;
+    const w = opts.faceWidth;
+    const { rim, body, dims } = buildGearGeometry(spec, opts);
+    this.dims = dims;
 
-    // Gear body: outline with a bore hole, extruded along Z (centred on z = 0).
-    // No bevel: a bevel would grow the outline and break the verified mesh.
-    const shape = new THREE.Shape(gearOutline(spec).map((p) => new THREE.Vector2(p.x, p.y)));
-    const bore = new THREE.Path();
-    bore.absarc(0, 0, shaftRadius, 0, Math.PI * 2, true);
-    shape.holes.push(bore);
-    const bodyGeo = new THREE.ExtrudeGeometry(shape, { depth: w, bevelEnabled: false, curveSegments: 32 });
-    bodyGeo.translate(0, 0, -w / 2);
-    const bodyMat = new THREE.MeshStandardMaterial({ color: opts.color, metalness: 0.55, roughness: 0.38 });
-    this.add(new THREE.Mesh(bodyGeo, bodyMat), bodyGeo, bodyMat);
+    // Ground, lightly oiled tooth faces; turned (rougher) web and hub.
+    const toothSteel = new THREE.MeshPhysicalMaterial({
+      color: 0xb4bac1,
+      metalness: 1,
+      roughness: 0.32,
+      clearcoat: 0.25,
+      clearcoatRoughness: 0.4,
+    });
+    const bodySteel = new THREE.MeshStandardMaterial({ color: 0x7f8790, metalness: 0.95, roughness: 0.52 });
+    const shaftSteel = new THREE.MeshStandardMaterial({ color: 0xc6cbd1, metalness: 1, roughness: 0.2 });
+    const springSteel = new THREE.MeshStandardMaterial({ color: 0x2e3136, metalness: 0.9, roughness: 0.4 });
+    this.disposables.push(toothSteel, bodySteel, shaftSteel, springSteel);
 
-    // Hub (slightly proud of both faces) and shaft.
-    const steel = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, metalness: 0.85, roughness: 0.25 });
-    const hubR = Math.min(shaftRadius * 2.2, rf * 0.6);
-    const hubGeo = new THREE.CylinderGeometry(hubR, hubR, w * 1.3, 40).rotateX(Math.PI / 2);
-    const shaftGeo = new THREE.CylinderGeometry(shaftRadius, shaftRadius, opts.shaftLength, 32).rotateX(Math.PI / 2);
-    shaftGeo.translate(0, 0, -opts.shaftLength / 2 + w);
-    this.add(new THREE.Mesh(hubGeo, steel), hubGeo, steel);
-    this.add(new THREE.Mesh(shaftGeo, steel), shaftGeo);
+    this.add(rim, toothSteel);
+    if (body) this.add(body, bodySteel);
 
-    // Rotation marker on the front face: a radial stripe ending in a dot,
-    // pointing along local +X (the centre of tooth 0).
-    const markerMat = new THREE.MeshStandardMaterial({
+    // Shaft from the housing to just past the hub, plus a circlip on it.
+    const frontZ = dims.hubLength / 2 + 1.6 * m;
+    const len = frontZ - opts.shaftBackZ;
+    const shaft = new THREE.CylinderGeometry(dims.shaftRadius, dims.shaftRadius, len, 48)
+      .rotateX(Math.PI / 2)
+      .translate(0, 0, (frontZ + opts.shaftBackZ) / 2);
+    this.add(shaft, shaftSteel);
+    const clip = new THREE.TorusGeometry(dims.shaftRadius + 0.08 * m, 0.16 * m, 10, 48).translate(
+      0,
+      0,
+      dims.hubLength / 2 + 0.4 * m,
+    );
+    this.add(clip, springSteel);
+
+    // Paint marks: a stripe across the face and a dot on the rim face,
+    // aligned with tooth 0 at the front face.
+    const paint = new THREE.MeshStandardMaterial({
       color: opts.markerColor,
       emissive: opts.markerColor,
-      emissiveIntensity: 0.45,
-      roughness: 0.4,
+      emissiveIntensity: 0.3,
+      roughness: 0.6,
     });
-    const tipR = rf - spec.module * 0.8;
-    const stripeLen = Math.max(tipR - hubR, spec.module);
-    const stripeGeo = new THREE.BoxGeometry(stripeLen, spec.module * 0.9, spec.module * 0.3);
-    stripeGeo.translate(hubR + stripeLen / 2, 0, w / 2 + spec.module * 0.15);
-    const dotR = spec.module * 1.1;
-    const dotGeo = new THREE.SphereGeometry(dotR, 24, 16);
-    dotGeo.translate(tipR, 0, w / 2 + dotR * 0.35);
-    this.add(new THREE.Mesh(stripeGeo, markerMat), stripeGeo, markerMat);
-    this.add(new THREE.Mesh(dotGeo, markerMat), dotGeo);
+    this.disposables.push(paint);
+    const rf = rootRadius(spec);
+    const faceZ = dims.hasWeb ? dims.webThickness / 2 : w / 2;
+    const r0 = dims.hasWeb ? dims.hubRadius + 0.4 * m : dims.shaftRadius + 0.5 * m;
+    const r1 = dims.hasWeb ? dims.rimInnerRadius - 0.4 * m : rf - 1.0 * m;
+    const stripe = new THREE.BoxGeometry(Math.max(r1 - r0, m), 0.7 * m, 0.03 * m)
+      .translate((r0 + r1) / 2, 0, faceZ + 0.015 * m)
+      .rotateZ(dims.frontAngle);
+    this.add(stripe, paint);
+    const dotR = dims.hasWeb ? (dims.rimInnerRadius + rf) / 2 : r1;
+    const dot = new THREE.CylinderGeometry(0.75 * m, 0.75 * m, 0.04 * m, 24)
+      .rotateX(Math.PI / 2)
+      .translate(dotR, 0, w / 2 + 0.02 * m)
+      .rotateZ(dims.frontAngle);
+    this.add(dot, paint);
+    // Line across the shaft end: visible even on small solid pinions.
+    const endLine = new THREE.BoxGeometry(dims.shaftRadius * 0.85, 0.5 * m, 0.03 * m)
+      .translate(dims.shaftRadius * 0.45, 0, frontZ + 0.015 * m)
+      .rotateZ(dims.frontAngle);
+    this.add(endLine, paint);
   }
 
-  private add(mesh: THREE.Mesh, ...res: { dispose(): void }[]) {
+  private add(geo: THREE.BufferGeometry, mat: THREE.Material) {
+    const mesh = new THREE.Mesh(geo, mat);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     this.rotor.add(mesh);
-    this.disposables.push(...res);
+    this.disposables.push(geo);
   }
 
   setAngle(radians: number) {
